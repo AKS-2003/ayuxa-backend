@@ -173,7 +173,8 @@ const getMembershipsForUser = async (userId) => {
     for (const sub of live) (grouped[sub.plans_subscriptions_planIdToplans.planType || 'CARE'] ||= []).push(toItem(sub));
     for (const cat of ['CARE', 'HOMEMAKER']) {
         if (grouped[cat]?.length) continue;
-        const last = await medico.subscriptions.findFirst({ where: { userId, plans_subscriptions_planIdToplans: { planType: cat } }, include, orderBy: { expiryDate: 'desc' } });
+        // PAYMENT_PENDING / failed checkouts were never paid for, so they must not show up as an "expired" plan with a future date.
+        const last = await medico.subscriptions.findFirst({ where: { userId, status: { in: ['ACTIVE', 'EXPIRED', 'EXPIRING', 'CANCELLED', 'UPGRADED', 'SCHEDULED_DOWNGRADE'] }, plans_subscriptions_planIdToplans: { planType: cat } }, include, orderBy: { expiryDate: 'desc' } });
         if (last) grouped[cat] = [toItem(last, { status: last.status === 'CANCELLED' ? 'CANCELLED' : 'EXPIRED', daysRemaining: 0, scheduledDowngrade: null })];
     }
     return { memberships: grouped, categories: Object.keys(grouped) };

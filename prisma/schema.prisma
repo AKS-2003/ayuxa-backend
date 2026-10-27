@@ -234,6 +234,9 @@ model FamilyAccount {
   photoUrl       String?
   refreshToken   String?
   fcmDeviceToken String?
+  // Set when the number signed up again after deleting an account: "My Mobile" must
+  // not silently re-attach the old patient record — they link again on purpose.
+  selfLinkSuppressed Boolean         @default(false)
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
@@ -396,4 +399,13 @@ model EmergencyContactPref {
 
   @@index([patientUserId])
   @@map("ayuxa_emergency_contact_prefs")
+}
+
+// Phone numbers whose Connect account was deleted (see migration 0008). Used once,
+// at the next sign-up, so the new account starts completely fresh.
+model DeletedFamilyPhone {
+  phone     String   @id
+  deletedAt DateTime @default(now())
+
+  @@map("ayuxa_deleted_family_phones")
 }

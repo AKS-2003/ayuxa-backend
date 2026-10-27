@@ -132,13 +132,20 @@ const linkPatient = async (req, res, next) => {
             return res.status(403).json({ success: false, message: "That mobile number doesn't match this patient's records." });
         }
 
+        const alreadyLinked = !!(await prisma.familyPatientLink.findUnique({
+            where: { accountId_patientUserId: { accountId: req.familyAccount.id, patientUserId: patient.id } },
+        }));
         const link = await prisma.familyPatientLink.upsert({
             where: { accountId_patientUserId: { accountId: req.familyAccount.id, patientUserId: patient.id } },
-            update: { relation: relation || 'Family' },
+            update: {},
             create: { accountId: req.familyAccount.id, patientUserId: patient.id, relation: relation || 'Family' },
         });
+        // Deliberately linking their own record again ends the post-deletion opt-out.
+        if (req.familyAccount.selfLinkSuppressed && normalize(patient.phone) === normalize(req.familyAccount.phone)) {
+            await prisma.familyAccount.update({ where: { id: req.familyAccount.id }, data: { selfLinkSuppressed: false } });
+        }
 
-        res.status(201).json({ success: true, data: { link, patient: sanitizePatient(patient) } });
+        res.status(alreadyLinked ? 200 : 201).json({ success: true, data: { link, patient: sanitizePatient(patient), alreadyLinked } });
     } catch (error) {
         next(error);
     }
@@ -158,7 +165,7 @@ const listLinkedPatients = async (req, res, next) => {
                 prisma.serviceVisit.findMany({ where: { patientUserId: link.patientUserId }, orderBy: { visitDate: 'desc' } }),
             ]);
             if (!user) return null;
-            return { relation: link.relation, canEdit: link.canEdit, patient: sanitizePatient(user), healthReports, emergencyContacts: await withContactPrefs(emergencyContacts), careTeam, serviceVisits };
+            return { relation: link.relation, canEdit: link.canEdit, patient: sanitizePatient(user), healthReports, emergencyContacts: await withContactPrefs(emergencyContacts), careTeam: await withEmployeeIds(careTeam), serviceVisits };
         }));
 
         res.json({ success: true, data: patients.filter(Boolean) });
@@ -199,11 +206,20 @@ const getCareTeam = async (req, res, next) => {
         if (!(await requireLink(req, res, req.params.patientUserId))) return;
 
         const team = await prisma.careTeamMember.findMany({ where: { patientUserId: req.params.patientUserId } });
-        res.json({ success: true, data: team });
+        res.json({ success: true, data: await withEmployeeIds(team) });
     } catch (error) {
         next(error);
     }
 };
+
+/** Adds each care-team member's Employee ID (from their Ayuxa Buddy profile) when they are a caregiver. */
+async function withEmployeeIds(team) {
+    const ids = [...new Set(team.map((m) => m.caregiverId).filter(Boolean))];
+    if (!ids.length) return team.map((m) => ({ ...m, employeeId: null }));
+    const profiles = await prisma.caregiverProfile.findMany({ where: { caregiverId: { in: ids } }, select: { caregiverId: true, employeeId: true } });
+    const byId = new Map(profiles.map((p) => [p.caregiverId, p.employeeId]));
+    return team.map((m) => ({ ...m, employeeId: byId.get(m.caregiverId) || null }));
+}
 
 const CONTACT_RELATIONSHIPS = ['Spouse', 'Son', 'Daughter', 'Parent', 'Sibling', 'Relative', 'Friend', 'Neighbour', 'Other'];
 const MAX_EMERGENCY_CONTACTS = 5;
@@ -323,6 +339,11 @@ const deleteEmergencyContact = async (req, res, next) => {
     } catch (error) {
         next(error);
     }
+};
+
+/** GET /api/connect/billing/status — lets the app show "contact support" up front when online payment isn't configured */
+const billingStatus = (req, res) => {
+    res.json({ success: true, data: { available: billing.isConfigured() } });
 };
 
 /** GET /api/connect/support — support contact details shown on the Contact Support screen */
@@ -659,7 +680,15 @@ const markAllNotificationsRead = async (req, res, next) => {
  */
 const deleteAccount = async (req, res, next) => {
     try {
-        await prisma.familyAccount.delete({ where: { id: req.familyAccount.id } });
+        const account = req.familyAccount;
+        // Everything this account owns goes: its links, notifications and sessions
+        // (cascade), plus the documents it uploaded. The patient's own record
+        // belongs to the Ayuxa Care app and is untouched.
+        await prisma.$transaction([
+            prisma.connectUpload.deleteMany({ where: { uploadedByAccountId: account.id } }),
+            prisma.familyAccount.delete({ where: { id: account.id } }),
+            prisma.deletedFamilyPhone.upsert({ where: { phone: account.phone }, update: { deletedAt: new Date() }, create: { phone: account.phone } }),
+        ]);
         res.clearCookie('auth-token');
         res.clearCookie('refresh-token');
         res.json({ success: true, message: 'Account deleted' });
@@ -687,7 +716,7 @@ module.exports = {
     getMe, updateMe, requestEmailOtp, linkPatient, listLinkedPatients,
     listMedicalRecords, listServiceHistory, getCareTeam,
     addEmergencyContact, updateEmergencyContact, deleteEmergencyContact, getSupport,
-    startCheckout, verifyCheckout, cancelCheckout,
+    startCheckout, verifyCheckout, cancelCheckout, billingStatus,
     listSubscriptions, listPayments, listPlans, getMemberships,
     listUploads, addUpload, updateUpload, deleteUpload, getFileUrl,
     listNotifications, markAllNotificationsRead, markNotificationRead, setDeviceToken,

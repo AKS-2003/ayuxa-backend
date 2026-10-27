@@ -69,6 +69,11 @@ const updateMe = async (req, res, next) => {
         if (emergencyNumber !== undefined && emergencyNumber !== '' && !normalizeIndianMobile(emergencyNumber)) {
             return fail(422, 'Please enter a valid 10-digit emergency number.');
         }
+        // The same file can't serve as two different identity proofs.
+        const docUrls = [aadhaarDocUrl, panDocUrl, otherDocsUrl].filter(Boolean);
+        if (new Set(docUrls).size !== docUrls.length) {
+            return fail(422, 'The same file cannot be used for more than one document. Please upload separate, genuine documents.');
+        }
         const JOB_ROLES = ['Nurse', 'Caregiver', 'Attendant', 'Physiotherapist', 'Home Health Aide'];
         if (jobRole !== undefined && !JOB_ROLES.includes(jobRole)) {
             return fail(422, 'Please select a valid job role.');
@@ -393,6 +398,20 @@ const setKycStatus = async (req, res, next) => {
         if (status === 'ACCEPTED' && !profile.employeeId) data.employeeId = generateEmployeeId();
 
         const updated = await prisma.caregiverProfile.update({ where: { id: profile.id }, data });
+
+        if (status === 'ACCEPTED' || status === 'REJECTED') {
+            await prisma.caregiverNotification.create({
+                data: {
+                    profileId: profile.id,
+                    title: status === 'ACCEPTED' ? 'KYC Approved' : 'KYC Needs Attention',
+                    body: status === 'ACCEPTED'
+                        ? 'Your KYC was approved. You can now continue with onboarding.'
+                        : 'Your KYC could not be approved. Please check your documents and submit again.',
+                    category: 'approval',
+                    channels: ['push'],
+                },
+            });
+        }
         res.json({ success: true, data: sanitizeProfile(updated) });
     } catch (error) {
         next(error);

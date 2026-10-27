@@ -368,7 +368,11 @@ const familyVerifyOTP = async (req, res, next) => {
         let account = await prisma.familyAccount.findUnique({ where: { phone: phoneNumber } });
         const isNewAccount = !account;
         if (isNewAccount) {
-            account = await prisma.familyAccount.create({ data: { phone: phoneNumber } });
+            // A number that deleted its account before starts fresh: no old links,
+            // and "My Mobile" will not auto-attach the patient record again.
+            const wasDeleted = await prisma.deletedFamilyPhone.findUnique({ where: { phone: phoneNumber } });
+            account = await prisma.familyAccount.create({ data: { phone: phoneNumber, selfLinkSuppressed: !!wasDeleted } });
+            if (wasDeleted) await prisma.deletedFamilyPhone.delete({ where: { phone: phoneNumber } });
         }
 
         let linkedPatient = null;
@@ -389,7 +393,7 @@ const familyVerifyOTP = async (req, res, next) => {
                 create: { accountId: account.id, patientUserId: patient.id, relation: 'Emergency Contact' },
             });
             linkedPatient = { link, patient: { id: patient.id, name: patient.name, uniqueUserId: patient.uniqueUserId } };
-        } else if (mode === 'mobile' && !isDemo) {
+        } else if (mode === 'mobile' && !isDemo && !account.selfLinkSuppressed) {
             // mobilePatient is guaranteed non-null here — the guard above
             // already rejected the request otherwise. Auto-link so the
             // client gets the same immediate linkedPatient payload

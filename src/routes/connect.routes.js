@@ -25,6 +25,7 @@ router.post('/patients/:patientUserId/emergency-contacts', authenticateFamilyAcc
 router.put('/patients/:patientUserId/emergency-contact/:contactId', authenticateFamilyAccount, ctrl.updateEmergencyContact);
 router.delete('/patients/:patientUserId/emergency-contact/:contactId', authenticateFamilyAccount, ctrl.deleteEmergencyContact);
 router.get('/plans', authenticateFamilyAccount, ctrl.listPlans);
+router.get('/billing/status', authenticateFamilyAccount, ctrl.billingStatus);
 router.post('/patients/:patientUserId/checkout/start', authenticateFamilyAccount, ctrl.startCheckout);
 router.post('/patients/:patientUserId/checkout/verify', authenticateFamilyAccount, ctrl.verifyCheckout);
 router.post('/patients/:patientUserId/checkout/cancel', authenticateFamilyAccount, ctrl.cancelCheckout);

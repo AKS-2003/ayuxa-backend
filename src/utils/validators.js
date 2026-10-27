@@ -24,8 +24,20 @@ function isValidAadhaar(value) {
 
 const isValidPan = (value) => /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(String(value || '').trim().toUpperCase());
 
-/** Letters (any script), spaces, dots, apostrophes, hyphens; 2-60 chars. */
-const isValidName = (value) => /^[\p{L}][\p{L}\p{M} .'-]{1,59}$/u.test(String(value || '').trim());
+/**
+ * Letters (any script), spaces, dots, apostrophes, hyphens; 3-60 chars, at least
+ * 3 letters, and no obvious dummy text: a word made of one repeated letter
+ * ("aa", "bbb") or a name that is a single repeated letter.
+ */
+function isValidName(value) {
+    const name = String(value || '').trim().replace(/\s+/g, ' ');
+    if (!/^[\p{L}][\p{L}\p{M} .'-]{1,59}$/u.test(name)) return false;
+    const letters = name.replace(/[^\p{L}]/gu, '');
+    if (letters.length < 3) return false;
+    if (new Set(letters.toLowerCase()).size === 1) return false;
+    const words = name.split(/[ .'-]+/).filter(Boolean);
+    return !words.some((w) => w.length >= 2 && new Set(w.toLowerCase()).size === 1);
+}
 
 /** Last 10 digits of an Indian mobile number; null when it isn't a valid 6-9 starting number. */
 function normalizeIndianMobile(value) {
