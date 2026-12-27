@@ -264,6 +264,7 @@ const removeAssignment = async (req, res, next) => {
         }
 
         await prisma.caregiverCheckIn.delete({ where: { id: checkIn.id } });
+        await require('../services/visitNotice.service').notifyVisitChange(checkIn, 'cancelled');
 
         // If that was the caregiver's last assignment for this patient, take them
         // off the patient's Care Team too so the family doesn't see a stale name.

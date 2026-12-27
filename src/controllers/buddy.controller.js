@@ -9,7 +9,26 @@ const prisma = require('../config/database');
 const medicoRepo = require('../services/medico.repository');
 const { generateEmployeeId } = require('../utils/helpers');
 const otpService = require('../services/otp.service');
+const { logger } = require('../config/logger');
 const { isValidAadhaar, isValidPan, isValidName, isValidEmail, normalizeIndianMobile } = require('../utils/validators');
+const { assessLocation, assessVitals, accessExpired, actionTime, bookingEnd } = require('../utils/rules');
+
+/** Patient work (visits, uploads, patient data) is for HQ-verified staff only. */
+function requireVerified(req, res) {
+    if (req.caregiverProfile.kycStatus === 'ACCEPTED') return true;
+    res.status(403).json({ success: false, code: 'NOT_VERIFIED', message: 'Your account is not verified by Ayuxa HQ yet.' });
+    return false;
+}
+
+/** Hides phone and address once the access window for a visit has closed. */
+const redactVisit = (c) => (accessExpired(c.shiftEnd) ? { ...c, mobile: '', address: '' } : c);
+
+const redactBooking = (b) => {
+    const visitEnd = bookingEnd(b);
+    return accessExpired(visitEnd)
+        ? { ...b, visitEnd, addressLine: '', pickupAddress: '', latitude: null, longitude: null, users: b.users && { ...b.users, phone: '' } }
+        : { ...b, visitEnd };
+};
 
 /** Strips the session refresh token (and FCM device token) before exposing a CaregiverProfile to its own client. */
 function sanitizeProfile(profile) {
@@ -33,7 +52,19 @@ const getMe = async (req, res, next) => {
             medicoRepo.listBookingsForCaregiver(req.caregiver.id),
         ]);
 
-        res.json({ success: true, data: { caregiver: req.caregiver, profile: sanitizeProfile(profile), bookings } });
+        const verified = profile.kycStatus === 'ACCEPTED';
+        const safeProfile = {
+            ...sanitizeProfile(profile),
+            checkIns: verified ? profile.checkIns.map(redactVisit) : [],
+            uploads: verified
+                ? profile.uploads.map((u) => (accessExpired(u.uploadedAt) ? { ...u, mobile: '' } : u))
+                : [],
+        };
+        const visibleBookings = verified
+            ? bookings.filter((b) => !['CANCELLED', 'COMPLETED'].includes(b.status)).map(redactBooking)
+            : [];
+
+        res.json({ success: true, data: { caregiver: req.caregiver, profile: safeProfile, bookings: visibleBookings } });
     } catch (error) {
         next(error);
     }
@@ -194,10 +225,25 @@ const acceptAgreement = async (req, res, next) => {
 /** POST /api/buddy/me/check-ins — start tracking a shift (from a medico booking or ad hoc) */
 const createCheckInRecord = async (req, res, next) => {
     try {
+        if (!requireVerified(req, res)) return;
         const {
-            bookingId, patientUserId, patientName, patientCode, address, mobile,
+            bookingId, patientName, patientCode, address, mobile,
             caregiverRole, scopeOfWork, shiftStart, shiftEnd, tasks,
         } = req.body;
+        let { patientUserId } = req.body;
+
+        // A retried (or offline-queued) request must not create the same visit twice.
+        const open = await prisma.caregiverCheckIn.findFirst({
+            where: { profileId: req.caregiverProfile.id, patientCode, shiftStart: new Date(shiftStart), checkOutTime: null },
+            include: { tasks: true },
+        });
+        if (open) return res.json({ success: true, data: open });
+
+        // Booking-based visits carry the patient's id or Ayuxa ID as patientCode.
+        if (!patientUserId && patientCode) {
+            const patient = (await medicoRepo.findUserById(patientCode)) || (await medicoRepo.findUserByUniqueUserId(patientCode));
+            patientUserId = patient?.id;
+        }
 
         const checkIn = await prisma.caregiverCheckIn.create({
             data: {
@@ -220,14 +266,55 @@ const createCheckInRecord = async (req, res, next) => {
 /** POST /api/buddy/me/check-ins/:id/check-in */
 const checkIn = async (req, res, next) => {
     try {
-        const { selfieUrl } = req.body;
-        const record = await prisma.caregiverCheckIn.updateMany({
-            where: { id: req.params.id, profileId: req.caregiverProfile.id },
-            data: { checkedIn: true, checkInTime: new Date(), checkInSelfieUrl: selfieUrl, checkOutSelfieUrl: null },
-        });
-        if (record.count === 0) return res.status(404).json({ success: false, message: 'Check-in record not found' });
+        if (!requireVerified(req, res)) return;
+        const { selfieUrl, latitude, longitude, accuracy, isMocked, offline, clientTime } = req.body;
 
-        const updated = await prisma.caregiverCheckIn.findUnique({ where: { id: req.params.id }, include: { tasks: true } });
+        const existing = await prisma.caregiverCheckIn.findFirst({
+            where: { id: req.params.id, profileId: req.caregiverProfile.id },
+            include: { tasks: true },
+        });
+        if (!existing) return res.status(404).json({ success: false, message: 'Check-in record not found' });
+        if (existing.checkOutTime) return res.status(409).json({ success: false, message: 'This visit is already completed.' });
+        if (existing.checkedIn) return res.json({ success: true, data: existing });
+
+        if (isMocked === true) {
+            return res.status(422).json({ success: false, code: 'MOCK_LOCATION', message: 'A fake (mock) location was detected. Turn it off and try again.' });
+        }
+
+        const position = latitude != null && longitude != null ? { latitude: Number(latitude), longitude: Number(longitude) } : null;
+        let places = [];
+        if (position) {
+            const [saved, bookings] = await Promise.all([
+                existing.patientUserId ? medicoRepo.listAddressPlaces(existing.patientUserId) : [],
+                medicoRepo.listBookingsForCaregiver(req.caregiver.id),
+            ]);
+            places = [
+                ...saved,
+                ...bookings
+                    .filter((b) => b.userId === existing.patientUserId)
+                    .map((b) => ({ text: b.addressLine, latitude: b.latitude, longitude: b.longitude })),
+            ];
+        }
+        const location = assessLocation({ position, places, address: existing.address, accuracy });
+        if (location.blocked) {
+            const km = (location.distance / 1000).toFixed(1);
+            return res.status(422).json({ success: false, code: 'OUTSIDE_GEOFENCE', message: `You are ${km} km from the patient's address. Check in when you arrive.` });
+        }
+
+        const updated = await prisma.caregiverCheckIn.update({
+            where: { id: existing.id },
+            data: {
+                checkedIn: true,
+                checkInTime: actionTime(clientTime, offline),
+                checkInSelfieUrl: selfieUrl,
+                checkOutSelfieUrl: null,
+                checkInLat: position?.latitude ?? null,
+                checkInLng: position?.longitude ?? null,
+                checkInDistanceM: location.distance,
+                locationStatus: location.status,
+            },
+            include: { tasks: true },
+        });
         res.json({ success: true, data: updated });
     } catch (error) {
         next(error);
@@ -237,20 +324,32 @@ const checkIn = async (req, res, next) => {
 /** POST /api/buddy/me/check-ins/:id/check-out */
 const checkOut = async (req, res, next) => {
     try {
-        const { selfieUrl, bp, pulse, temperature, careSummary, comments } = req.body;
+        if (!requireVerified(req, res)) return;
+        const { selfieUrl, bp, pulse, temperature, spo2, careSummary, comments, offline, clientTime } = req.body;
 
-        const existing = await prisma.caregiverCheckIn.findFirst({ where: { id: req.params.id, profileId: req.caregiverProfile.id } });
+        const existing = await prisma.caregiverCheckIn.findFirst({
+            where: { id: req.params.id, profileId: req.caregiverProfile.id },
+            include: { tasks: true },
+        });
         if (!existing) return res.status(404).json({ success: false, message: 'Check-in record not found' });
+        // Re-sending a saved check-out must not record a second visit.
+        if (existing.checkOutTime) return res.json({ success: true, data: existing });
+
+        const checkOutTime = actionTime(clientTime, offline);
+        const alerts = assessVitals({ bp, pulse, temperature, spo2 });
+        const vitalsAlert = alerts.length ? alerts.join('; ') : null;
 
         const updated = await prisma.caregiverCheckIn.update({
             where: { id: existing.id },
             data: {
                 checkedIn: false,
-                checkOutTime: new Date(),
+                checkOutTime,
                 checkOutSelfieUrl: selfieUrl,
                 vitalsBp: bp,
                 vitalsPulse: pulse,
                 vitalsTemp: temperature,
+                vitalsSpo2: spo2,
+                vitalsAlert,
                 careSummary,
                 checkoutComments: comments,
             },
@@ -264,10 +363,43 @@ const checkOut = async (req, res, next) => {
                     providerType: updated.caregiverRole,
                     providerName: req.caregiver.name || 'Ayuxa Buddy',
                     visitDate: updated.checkInTime || new Date(),
-                    checkOutTime: new Date(),
+                    checkOutTime,
                     notes: careSummary,
+                    vitalsBp: bp || null,
+                    vitalsPulse: pulse || null,
+                    vitalsTemp: temperature || null,
+                    vitalsSpo2: spo2 || null,
+                    vitalsAlert,
                 },
             });
+        }
+
+        if (vitalsAlert) {
+            // The visit is already saved, so an alert that fails to send must not fail the check-out.
+            try {
+                await prisma.caregiverNotification.create({
+                    data: {
+                        profileId: req.caregiverProfile.id,
+                        title: 'Abnormal Vitals Recorded',
+                        body: `${updated.patientName}: ${vitalsAlert}. Inform the care team or doctor now.`,
+                        category: 'shiftUpdate',
+                        channels: ['push'],
+                    },
+                });
+                if (updated.patientUserId) {
+                    const links = await prisma.familyPatientLink.findMany({ where: { patientUserId: updated.patientUserId } });
+                    await Promise.all(links.map((l) => prisma.connectNotification.create({
+                        data: {
+                            accountId: l.accountId,
+                            title: 'Vitals Need Attention',
+                            body: `${updated.patientName}: ${vitalsAlert}.`,
+                            category: 'recordUpdated',
+                        },
+                    })));
+                }
+            } catch (e) {
+                logger.error(`[Vitals] alert failed: ${e.message}`);
+            }
         }
 
         res.json({ success: true, data: updated });
@@ -283,7 +415,7 @@ const toggleTask = async (req, res, next) => {
         if (!task || task.checkIn.profileId !== req.caregiverProfile.id || task.checkInId !== req.params.checkInId) {
             return res.status(404).json({ success: false, message: 'Task not found' });
         }
-        const updated = await prisma.checkInTask.update({ where: { id: task.id }, data: { done: !task.done } });
+        const updated = await prisma.checkInTask.update({ where: { id: task.id }, data: { done: typeof req.body?.done === 'boolean' ? req.body.done : !task.done } });
         res.json({ success: true, data: updated });
     } catch (error) {
         next(error);
@@ -293,6 +425,7 @@ const toggleTask = async (req, res, next) => {
 /** POST /api/buddy/me/uploads */
 const addUpload = async (req, res, next) => {
     try {
+        if (!requireVerified(req, res)) return;
         const { fileName, fileUrl, category, patientCode, mobile } = req.body;
         let { patientUserId } = req.body;
 

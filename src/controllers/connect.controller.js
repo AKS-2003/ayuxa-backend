@@ -12,6 +12,7 @@ const medicoRepo = require('../services/medico.repository');
 const otpService = require('../services/otp.service');
 const billing = require('../services/medicoBilling.service');
 const { isValidName, isValidEmail, normalizeIndianMobile, isRealIndianMobile } = require('../utils/validators');
+const { maskPhone } = require('../utils/rules');
 
 /** Throws-as-response guard: is this family account linked to this patient? */
 async function requireLink(req, res, patientUserId) {
@@ -131,6 +132,15 @@ const linkPatient = async (req, res, next) => {
         if (normalize(patient.phone) !== normalize(primaryMobile)) {
             return res.status(403).json({ success: false, message: "That mobile number doesn't match this patient's records." });
         }
+        // Knowing an Ayuxa ID and the patient's number is not enough: the number signed in
+        // here (proven by OTP) must be the patient's own or one of their emergency contacts.
+        const ownNumber = normalize(req.familyAccount.phone) === normalize(patient.phone);
+        if (!ownNumber && !(await medicoRepo.isEmergencyContactForUser(patient.id, req.familyAccount.phone))) {
+            return res.status(403).json({
+                success: false,
+                message: 'Your mobile number is not registered for this patient. Ask the patient to add it as an emergency contact, then try again.',
+            });
+        }
 
         const alreadyLinked = !!(await prisma.familyPatientLink.findUnique({
             where: { accountId_patientUserId: { accountId: req.familyAccount.id, patientUserId: patient.id } },
@@ -154,7 +164,7 @@ const linkPatient = async (req, res, next) => {
 /** GET /api/connect/me/patients — every patient this family account can see, with medical data */
 const listLinkedPatients = async (req, res, next) => {
     try {
-        const links = await prisma.familyPatientLink.findMany({ where: { accountId: req.familyAccount.id } });
+        const links = await prisma.familyPatientLink.findMany({ where: { accountId: req.familyAccount.id }, orderBy: { createdAt: 'asc' } });
 
         const patients = await Promise.all(links.map(async (link) => {
             const [user, healthReports, emergencyContacts, careTeam, serviceVisits] = await Promise.all([
@@ -212,8 +222,9 @@ const getCareTeam = async (req, res, next) => {
     }
 };
 
-/** Adds each care-team member's Employee ID (from their Ayuxa Buddy profile) when they are a caregiver. */
-async function withEmployeeIds(team) {
+/** Family-facing care team: masked numbers, plus the Employee ID when the member is a caregiver. */
+async function withEmployeeIds(members) {
+    const team = members.map((m) => ({ ...m, phone: m.phone ? maskPhone(m.phone) : m.phone }));
     const ids = [...new Set(team.map((m) => m.caregiverId).filter(Boolean))];
     if (!ids.length) return team.map((m) => ({ ...m, employeeId: null }));
     const profiles = await prisma.caregiverProfile.findMany({ where: { caregiverId: { in: ids } }, select: { caregiverId: true, employeeId: true } });

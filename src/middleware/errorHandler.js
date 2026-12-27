@@ -17,6 +17,16 @@ const errorHandler = (err, req, res, next) => {
     let statusCode = err.statusCode || 500;
     let message = err.message || 'Internal Server Error';
 
+    if (err.code === 'LIMIT_FILE_SIZE') {
+        statusCode = 413;
+        message = 'File is too large. The maximum size is 10 MB.';
+    } else if (err.name === 'MulterError') {
+        statusCode = 400;
+    } else if (/^File type .* not allowed$/.test(message)) {
+        statusCode = 415;
+        message = 'Unsupported format. Use JPG, PNG, WEBP, GIF or PDF.';
+    }
+
     if (err.code === 'P2002') {
         statusCode = 409;
         message = `Duplicate value for field: ${err.meta?.target?.join(', ')}`;

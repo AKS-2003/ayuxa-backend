@@ -159,8 +159,14 @@ model CaregiverCheckIn {
   vitalsBp          String?
   vitalsPulse       String?
   vitalsTemp        String?
+  vitalsSpo2        String?
+  vitalsAlert       String?
   careSummary       String?
   checkoutComments  String?
+  checkInLat        Float?
+  checkInLng        Float?
+  checkInDistanceM  Int?
+  locationStatus    String?          // VERIFIED | UNVERIFIED | NO_DEVICE_LOCATION
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
@@ -303,6 +309,11 @@ model ServiceVisit {
   visitDate     DateTime
   checkOutTime  DateTime?
   notes         String?
+  vitalsBp      String?
+  vitalsPulse   String?
+  vitalsTemp    String?
+  vitalsSpo2    String?
+  vitalsAlert   String?
   createdAt     DateTime  @default(now())
 
   @@index([patientUserId])

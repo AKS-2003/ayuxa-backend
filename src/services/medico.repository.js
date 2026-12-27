@@ -108,6 +108,16 @@ const getDefaultAddress = async (userId) => {
     return { text: line, latitude: a.latitude, longitude: a.longitude };
 };
 
+/** Every saved address of a patient that could be a visit location (text + coordinates). */
+const listAddressPlaces = async (userId) => {
+    const rows = await medico.addresses.findMany({ where: { userId } });
+    return rows.map((a) => ({
+        text: [a.line1 || a.addressLine1, a.line2 || a.addressLine2, a.landmark, a.cityName || a.city, a.state, a.pincode].filter(Boolean).join(', '),
+        latitude: a.latitude,
+        longitude: a.longitude,
+    }));
+};
+
 const findCaregiverById = (id) => medico.caregivers.findUnique({ where: { id }, include: { cities: { select: { name: true } } } });
 
 /** A patient's medico-side health reports (for display alongside Ayuxa's own records). */
@@ -300,6 +310,7 @@ module.exports = {
     findCaregiversByIds,
     searchCaregiverIds,
     getDefaultAddress,
+    listAddressPlaces,
     listHealthReportsForUser,
     listEmergencyContactsForUser,
     listSubscriptionsForUser,

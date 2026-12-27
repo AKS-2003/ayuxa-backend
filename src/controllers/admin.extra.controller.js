@@ -149,6 +149,9 @@ const updateCheckIn = async (req, res, next) => {
             });
         });
 
+        const changed = ['address', 'scopeOfWork', 'shiftStart', 'shiftEnd'].some((k) => String(existing[k]) !== String(updated[k])) || Array.isArray(tasks);
+        if (changed) await require('../services/visitNotice.service').notifyVisitChange(updated, 'updated');
+
         await createAuditLog({
             adminId: req.user.id, action: 'CHECKIN_UPDATE', entity: 'CaregiverCheckIn', entityId: existing.id,
             oldValue: { address: existing.address, scopeOfWork: existing.scopeOfWork, caregiverRole: existing.caregiverRole, shiftStart: existing.shiftStart, shiftEnd: existing.shiftEnd },
