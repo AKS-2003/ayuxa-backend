@@ -9,6 +9,7 @@ const prisma = require('../config/database');
 const medicoRepo = require('../services/medico.repository');
 const { generateEmployeeId } = require('../utils/helpers');
 const otpService = require('../services/otp.service');
+const { deleteFile } = require('../services/storage.service');
 const { logger } = require('../config/logger');
 const { isValidAadhaar, isValidPan, isValidName, isValidEmail, normalizeIndianMobile } = require('../utils/validators');
 const { assessLocation, assessVitals, accessExpired, actionTime, bookingEnd } = require('../utils/rules');
@@ -159,6 +160,42 @@ const updateMe = async (req, res, next) => {
 
         const caregiver = await medicoRepo.findCaregiverById(req.caregiver.id);
         res.json({ success: true, data: { caregiver, profile: sanitizeProfile(profile) } });
+    } catch (error) {
+        next(error);
+    }
+};
+
+/** The caregiver's own files. Documents they uploaded for a patient are not theirs to remove. */
+const PERSONAL_FOLDERS = ['caregiver-kyc', 'caregiver-pcc', 'caregiver-profile', 'caregiver-selfies'];
+
+/**
+ * DELETE /api/buddy/me — erases everything Buddy holds about the caregiver:
+ * profile, identity documents, selfies, shifts, uploads list, notifications and
+ * sessions. Kept: the patients' visit history, and the staff row in medico's
+ * caregivers table, which the Ayuxa Care platform owns.
+ */
+const deleteAccount = async (req, res, next) => {
+    try {
+        // Found by who uploaded them, never by URLs on the profile (the client can set those).
+        const files = await prisma.mediaAsset.findMany({
+            where: { uploadedBy: `caregiver:${req.caregiver.id}`, folder: { in: PERSONAL_FOLDERS } },
+        });
+        // Sessions, check-ins (and their tasks), uploads and notifications cascade.
+        await prisma.caregiverProfile.delete({ where: { id: req.caregiverProfile.id } });
+
+        // The account is gone at this point; a file that won't delete is logged for follow-up.
+        await Promise.all(files.map(async (f) => {
+            try {
+                await deleteFile(f.fileUrl);
+                await prisma.mediaAsset.delete({ where: { id: f.id } });
+            } catch (e) {
+                logger.error(`[AccountDeletion] file ${f.id} not removed: ${e.message}`);
+            }
+        }));
+
+        res.clearCookie('auth-token');
+        res.clearCookie('refresh-token');
+        res.json({ success: true, message: 'Account deleted' });
     } catch (error) {
         next(error);
     }
@@ -552,7 +589,7 @@ const setKycStatus = async (req, res, next) => {
 };
 
 module.exports = {
-    getMe, updateMe, submitKyc, uploadPcc, acceptAgreement,
+    getMe, deleteAccount, updateMe, submitKyc, uploadPcc, acceptAgreement,
     createCheckInRecord, checkIn, checkOut, toggleTask, addUpload, markAllNotificationsRead, markNotificationRead, setDeviceToken,
     setKycStatus,
 };

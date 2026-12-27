@@ -8,6 +8,7 @@ const router = express.Router();
 // ─── Self-service (Ayuxa Buddy app) ─────────
 router.get('/me', authenticateCaregiver, ctrl.getMe);
 router.put('/me', authenticateCaregiver, ctrl.updateMe);
+router.delete('/me', authenticateCaregiver, ctrl.deleteAccount);
 router.post('/me/kyc/submit', authenticateCaregiver, ctrl.submitKyc);
 router.post('/me/pcc', authenticateCaregiver, ctrl.uploadPcc);
 router.post('/me/agreement/accept', authenticateCaregiver, ctrl.acceptAgreement);

@@ -61,4 +61,15 @@ const uploadFile = async (buffer, folder, originalName, mimeType, uploadedBy) =>
     return fileUrl;
 };
 
-module.exports = { uploadFile };
+/** Deletes a stored file. A file that is already gone counts as deleted. */
+const deleteFile = async (fileUrl) => {
+    if ((process.env.STORAGE_PROVIDER || 'local') === 'gcs') {
+        return require('./providers/gcs.service').deleteFile(fileUrl);
+    }
+    const relative = String(fileUrl || '').split('/uploads/')[1];
+    const target = relative && path.resolve(UPLOADS_DIR, relative);
+    if (!target || !target.startsWith(UPLOADS_DIR + path.sep)) throw new Error('File cannot be located in storage');
+    await fs.rm(target, { force: true });
+};
+
+module.exports = { uploadFile, deleteFile };

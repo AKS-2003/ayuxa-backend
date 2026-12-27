@@ -90,4 +90,12 @@ const getFreshReadUrl = async (storedUrl, minutes = 30) => {
     return signed;
 };
 
-module.exports = { uploadFile, getFreshReadUrl };
+/** Removes a file this backend uploaded. Only ever touches objects under ayuxa/. */
+const deleteFile = async (fileUrl) => {
+    const at = String(fileUrl || '').indexOf('/ayuxa/');
+    if (!bucket || at < 0) throw new Error('File cannot be located in storage');
+    const objectPath = decodeURIComponent(fileUrl.slice(at + 1).split('?')[0]);
+    await bucket.file(objectPath).delete({ ignoreNotFound: true });
+};
+
+module.exports = { uploadFile, getFreshReadUrl, deleteFile };
